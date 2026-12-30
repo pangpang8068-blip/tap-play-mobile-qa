@@ -1,0 +1,84 @@
+name: Mobile QA
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save playwright@1.51.1
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - name: Complete all three games using touch
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          node <<'JS'
+          const { devices, webkit, chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+          const games = [ ['soft-stack','SOFT STACK'], ['fruit-pairs','FRUIT PAIRS'], ['bubble-pop','BUBBLE POP'] ];
+          (async () => {
+            const isIOS = process.env.ENGINE === 'webkit';
+            const browser = await (isIOS ? webkit : chromium).launch();
+            const profile = isIOS ? 'iPhone 13' : 'Pixel 7';
+            let failures = 0;
+            for (const [slug, title] of games) {
+              const context = await browser.newContext({...devices[profile]});
+              const page = await context.newPage();
+              page.setDefaultTimeout(8000);
+              try {
+                const response = await page.goto('https://tap-play-' + slug + '.vercel.app/?lang=en', {waitUntil:'domcontentloaded',timeout:30000});
+                assert.ok(response.ok(), 'Landing HTTP failure');
+                assert.ok(await page.evaluate(() => navigator.maxTouchPoints > 0 && document.documentElement.scrollWidth <= innerWidth + 2), 'Touch or horizontal overflow');
+                await page.getByRole('link',{name:/START PLAYING NOW/i}).tap();
+                const f = page.frameLocator('#game');
+                const action = f.locator('#action');
+                await action.tap();
+                if (slug === 'soft-stack') {
+                  for (let i=0; i<10; i++) await action.tap();
+                } else if (slug === 'fruit-pairs') {
+                  const cards = f.locator('.tile');
+                  const seen = new Map();
+                  for (let i=0; i<8; i+=2) {
+                    await cards.nth(i).tap();
+                    const a = await cards.nth(i).innerText();
+                    await cards.nth(i+1).tap();
+                    const b = await cards.nth(i+1).innerText();
+                    if (a !== b) {for (const [k,v] of [[a,i],[b,i+1]]) {if (!seen.has(k)) seen.set(k,[]); seen.get(k).push(v);} await page.waitForTimeout(950);}
+                  }
+                  for (const indexes of seen.values()) {assert.equal(indexes.length,2); for (const i of indexes) await cards.nth(i).tap();}
+                } else {
+                  const stage = f.locator('#stage');
+                  await stage.scrollIntoViewIfNeeded();
+                  const started = Date.now();
+                  while (Date.now() - started < 29000 && !(await f.getByRole('heading',{name:/CONGRATULATIONS/i}).isVisible())) {
+                    const bubbles = f.locator('.bubble');
+                    if (await bubbles.count()) {
+                      try { await bubbles.last().tap({timeout:400}); } catch (_) {}
+                    } else await page.waitForTimeout(25);
+                  }
+                }
+                await f.getByRole('heading',{name:/CONGRATULATIONS/i}).waitFor({state:'visible'});
+                const link = f.getByRole('link',{name:/CONTACT US TO CLAIM FREE CREDIT/i});
+                await link.scrollIntoViewIfNeeded();
+                assert.ok(await link.isVisible(), 'Claim button not visible');
+                const url = new URL(await link.getAttribute('href'));
+                assert.equal(url.hostname,'wa.me');
+                assert.equal(url.pathname,'/601117633100');
+                const message = url.searchParams.get('text') || '';
+                assert.ok(message.includes(title) && message.includes('37 FREE CREDIT') && /completed/i.test(message), 'Incorrect claim message');
+                console.log('PASS: ' + profile + ' / ' + title + ' / completed / WhatsApp prefill checked');
+              } catch (err) { failures++; console.error('FAIL: ' + profile + ' / ' + title + ': ' + err.message); }
+              finally { await context.close(); }
+            }
+            await browser.close();
+            process.exitCode = failures ? 1 : 0;
+          })().catch(e => { console.error(e); process.exitCode = 1; });
+          JS
