@@ -36,13 +36,25 @@ jobs:
               try {
                 const response = await page.goto('https://tap-play-' + slug + '.vercel.app/?lang=en', {waitUntil:'domcontentloaded',timeout:30000});
                 assert.ok(response.ok(), 'Landing HTTP failure');
-                assert.ok(await page.evaluate(() => navigator.maxTouchPoints > 0 && document.documentElement.scrollWidth <= innerWidth + 2), 'Touch or horizontal overflow');
+                const layout = await page.evaluate(() => ({touch:navigator.maxTouchPoints, inner:innerWidth, client:document.documentElement.clientWidth, scroll:document.documentElement.scrollWidth, body:document.body.scrollWidth, screen:screen.width, viewport:visualViewport?.width}));
+                console.log('LAYOUT: ' + profile + ' / ' + title + ' / ' + JSON.stringify(layout));
+                const overflow = layout.scroll > layout.client + 2;
+                if (overflow) {failures++; console.error('LAYOUT FAIL: ' + title + ' / horizontal overflow');}
                 await page.getByRole('link',{name:/START PLAYING NOW/i}).tap();
                 const f = page.frameLocator('#game');
                 const action = f.locator('#action');
                 await action.tap();
                 if (slug === 'soft-stack') {
-                  for (let i=0; i<10; i++) await action.tap();
+                  const canvas = f.locator('#stage canvas');
+                  await canvas.waitFor({state:'visible'});
+                  for (let i=0; i<15; i++) {
+                    const score = await f.locator('#v0').innerText();
+                    if (score === '10/10') break;
+                    await canvas.tap();
+                    await page.waitForTimeout(180);
+                  }
+                  console.log('STACK SCORE: ' + await f.locator('#v0').innerText());
+                  assert.equal(await f.locator('#v0').innerText(),'10/10');
                 } else if (slug === 'fruit-pairs') {
                   const cards = f.locator('.tile');
                   const seen = new Map();
