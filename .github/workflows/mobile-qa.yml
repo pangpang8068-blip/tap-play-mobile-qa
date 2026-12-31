@@ -11,9 +11,10 @@ jobs:
       matrix:
         engine: [webkit, chromium]
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false
       - run: npm install --no-save playwright@1.51.1
       - run: npx playwright install --with-deps ${{ matrix.engine }}
       - name: Complete all three games using touch
